@@ -34,3 +34,6 @@ dist/
 
 # Legacy backup
 src/web-legacy/
+
+# npm cache used by the local setup
+.npm-cache/

@@ -56,7 +56,12 @@ ROOT = Path(__file__).resolve().parent
 EXPORT_SCRIPT = ROOT / "export_sodamusic_cache.py"
 TARGET_SCRIPT = ROOT / "target_sodamusic_cache.py"
 STATIC_DIR = ROOT / "web"
-DEFAULT_OUTPUT_DIR = Path.home() / "Music/SodaMusic Export"
+_env_output_dir = os.environ.get("SODAMUSIC_EXPORT_OUTPUT_DIR", "").strip()
+DEFAULT_OUTPUT_DIR = (
+    Path(_env_output_dir).expanduser()
+    if _env_output_dir
+    else Path.home() / "Music/SodaMusic Export"
+)
 ALLOWED_FORMATS = {"playable", "mp3", "flac", "original"}
 WEB_API_VERSION = 6
 PREFLIGHT_CACHE_TTL_SECONDS = 6

@@ -414,10 +414,35 @@ class ExportState:
     output_mismatch_reason: str = ""
 
 
+def parse_track_records(entries_db: Path) -> dict[str, dict[str, Any]]:
+    """Local compat patch: SodaMusic 3.7 stores track metadata as separate records."""
+    tracks: dict[str, dict[str, Any]] = {}
+    if entries_db.stat().st_size == 0:
+        return tracks
+    with entries_db.open("rb") as fh:
+        with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            for match in re.finditer(re.escape(b"\xd4\x72"), data):
+                try:
+                    obj = MsgpackrReader(data[match.start():]).unpack()
+                except (EOFError, ValueError, struct.error, IndexError):
+                    continue
+                if not isinstance(obj, dict) or obj.get("type") != "track":
+                    continue
+                track = obj.get("track")
+                track_id = str(track.get("id") or "") if isinstance(track, dict) else ""
+                if not track_id:
+                    key = str(obj.get("key") or "")
+                    track_id = key[6:] if key.startswith("track-") else ""
+                if track_id:
+                    tracks[track_id] = obj
+    return tracks
+
+
 def parse_entries(entries_db: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     if entries_db.stat().st_size == 0:
         return records
+    tracks = parse_track_records(entries_db)
     with entries_db.open("rb") as fh:
         with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for match in re.finditer(re.escape(RECORD_MARKER), data):
@@ -425,6 +450,10 @@ def parse_entries(entries_db: Path) -> list[dict[str, Any]]:
                     reader = MsgpackrReader(data[match.start():])
                     obj = reader.unpack()
                     if isinstance(obj, dict) and record_cache_uuid(obj) and obj.get("info"):
+                        info = obj.get("info")
+                        track_id = str(info.get("trackId") or "") if isinstance(info, dict) else ""
+                        if track_id and track_id in tracks:
+                            obj["_track"] = tracks[track_id]
                         records.append(obj)
                 except (EOFError, ValueError, struct.error):
                     continue
@@ -848,12 +877,16 @@ def decrypt_cenc_mp4(source: Path, destination: Path, key_hex: str) -> None:
 
 def sodamusic_app_candidates() -> list[Path]:
     if sys.platform == "darwin":
-        return [
+        # local patch: also look inside /Applications subfolders (e.g. 娛樂/).
+        candidates = [
             Path("/Applications/汽水音乐.app"),
             Path.home() / "Applications/汽水音乐.app",
             Path("/Applications/SodaMusic.app"),
             Path.home() / "Applications/SodaMusic.app",
         ]
+        candidates.extend(sorted(Path("/Applications").glob("*/汽水音乐.app")))
+        candidates.extend(sorted(Path("/Applications").glob("*/SodaMusic.app")))
+        return candidates
     if os.name == "nt":
         local_appdata = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
         return [
@@ -1578,7 +1611,21 @@ def write_audio_metadata(path: Path, extension: str, metadata: AudioMetadata) ->
 
 
 def video_items(record: dict[str, Any]) -> list[dict[str, Any]]:
-    detail = (((record.get("info") or {}).get("mediaDetail") or {}).get("video_model") or {})
+    # local patch: newer SodaMusic builds store `video_model` as an int (e.g. 10),
+    # so guard every level instead of assuming dicts all the way down.
+    info = record.get("info")
+    media_detail = info.get("mediaDetail") if isinstance(info, dict) else None
+    detail = media_detail.get("video_model") if isinstance(media_detail, dict) else None
+    if not isinstance(detail, dict):
+        # SodaMusic 3.7 moved the variant list to the record's top-level `size`.
+        variants = record.get("size")
+        if isinstance(variants, list):
+            return [
+                item
+                for item in variants
+                if isinstance(item, dict) and isinstance(item.get("video_meta"), dict)
+            ]
+        return []
     video_list = detail.get("video_list") or []
     return [item for item in video_list if isinstance(item, dict)]
 
@@ -1651,9 +1698,55 @@ def quality_rank(quality: str, codec_type: str = "", extension: str = "") -> int
     return QUALITY_RANK.get(normalized_quality, 0)
 
 
-def source_candidate(record: dict[str, Any], cache_dir: Path) -> SourceCandidate | None:
+def cached_source_by_size(record: dict[str, Any], cache_dir: Path) -> tuple[Path, dict[str, Any]] | None:
+    """Local compat patch: SodaMusic 3.7 lost the cache UUID, so match .bin by exact size."""
+    if record.get("chunkId") != "audio" or not isinstance(record.get("size"), list):
+        return None
+    wanted: dict[int, dict[str, Any]] = {}
+    for item in video_items(record):
+        video_meta = item.get("video_meta") or {}
+        size = video_meta.get("size")
+        if isinstance(size, int):
+            wanted[size] = item
+    if not wanted:
+        return None
+    matches: list[tuple[Path, dict[str, Any]]] = []
+    for path in sorted(cache_dir.glob("*.bin")):
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size in wanted:
+            matches.append((path, wanted[size]))
+    if not matches:
+        return None
+
+    def rank(match: tuple[Path, dict[str, Any]]) -> int:
+        video_meta = match[1].get("video_meta") or {}
+        return quality_rank(
+            str(video_meta.get("quality") or ""),
+            str(video_meta.get("codec_type") or ""),
+            str(video_meta.get("vtype") or ""),
+        )
+
+    return max(matches, key=rank)
+
+
+def resolve_cache_source(record: dict[str, Any], cache_dir: Path) -> tuple[Path, str]:
+    """Resolve the cached .bin for a record; SodaMusic 3.7 needs a size-based fallback."""
     cache_uuid = record_cache_uuid(record)
     source = cache_dir / f"{cache_uuid}.bin"
+    if cache_uuid and source.exists():
+        return source, cache_uuid
+    fallback = cached_source_by_size(record, cache_dir)
+    if fallback is not None:
+        source, _item = fallback
+        return source, source.stem
+    return source, cache_uuid
+
+
+def source_candidate(record: dict[str, Any], cache_dir: Path) -> SourceCandidate | None:
+    source, cache_uuid = resolve_cache_source(record, cache_dir)
     if not cache_uuid or not source.exists():
         return None
 
@@ -2083,7 +2176,7 @@ def build_export_record(
     track = find_track(record) or {}
 
     cache_uuid = record_cache_uuid(record)
-    source = cache_dir / f"{cache_uuid}.bin"
+    source, cache_uuid = resolve_cache_source(record, cache_dir)
     source_size = source.stat().st_size if source.exists() else 0
     video_item = selected_video_item(record, source_size=source_size or None)
     video_meta = video_item.get("video_meta") or {}
@@ -2294,15 +2387,21 @@ def load_selection_file(selection_file: Path) -> list[dict[str, str]]:
 def selected_records(
     records: list[dict[str, Any]],
     selection_items: list[dict[str, str]] | None,
+    cache_dir: Path | None = None,
 ) -> tuple[list[tuple[dict[str, Any], str]], list[str]]:
     if selection_items is None:
         return [(record, "") for record in records], []
 
-    by_uuid = {
-        cache_uuid: record
-        for record in records
-        if (cache_uuid := record_cache_uuid(record))
-    }
+    def cache_uuid_of(record: dict[str, Any]) -> str:
+        if cache_dir is not None:
+            return resolve_cache_source(record, cache_dir)[1]
+        return record_cache_uuid(record)
+
+    by_uuid: dict[str, dict[str, Any]] = {}
+    for record in records:
+        cache_uuid = cache_uuid_of(record)
+        if cache_uuid:
+            by_uuid[cache_uuid] = record
     selected: list[tuple[dict[str, Any], str]] = []
     missing: list[str] = []
     for item in selection_items:
@@ -2329,8 +2428,7 @@ def prepare_decoded_spades(
 
     spades: list[str] = []
     for record in records:
-        cache_uuid = record_cache_uuid(record)
-        source = cache_dir / f"{cache_uuid}.bin"
+        source, _cache_uuid = resolve_cache_source(record, cache_dir)
         source_size = source.stat().st_size if source.exists() else None
         spade = record_spade(record, source_size=source_size)
         if spade:
@@ -2502,7 +2600,7 @@ def main() -> int:
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
 
-    selected, missing_cache_uuids = selected_records(records, selection_items)
+    selected, missing_cache_uuids = selected_records(records, selection_items, cache_dir)
     if missing_cache_uuids:
         missing = ", ".join(missing_cache_uuids[:10])
         suffix = "" if len(missing_cache_uuids) <= 10 else f" (+{len(missing_cache_uuids) - 10} more)"
