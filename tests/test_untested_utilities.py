@@ -169,6 +169,16 @@ class MetadataExtractionTests(unittest.TestCase):
         record["info"]["mediaDetail"].pop("lyrics", None)
         self.assertEqual("", exporter.extract_lyrics(record))
 
+    def test_extract_lyrics_prefers_attached_lyrics(self) -> None:
+        record = _record()
+        record["_lyrics"] = "[00:01.00]Attached"
+        self.assertEqual("[00:01.00]Attached", exporter.extract_lyrics(record))
+
+    def test_extract_lyrics_ignores_lyric_id_string(self) -> None:
+        record = _record()
+        record["info"]["mediaDetail"]["lyrics"] = "v02ad6g10000dbglfonog65ukunu2ko0"
+        self.assertEqual("", exporter.extract_lyrics(record))
+
     def test_cover_urls_from_value_string(self) -> None:
         urls = exporter.cover_urls_from_value("https://example.com/cover.jpg")
         self.assertEqual(("https://example.com/cover.jpg",), urls)

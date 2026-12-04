@@ -19,7 +19,7 @@ SodaMusic Cache Export 解析 SodaMusic 在 macOS 上留下的 `LunaCacheV2` 本
 - 自动写入标题、艺术家、专辑、封面和歌词
 - 提供本地 Web UI、分析脚本、监听等待和批量导出流程
 - 生成 `manifest.json` 与 `manifest.csv` 便于审计与追踪
-- 兼容 SodaMusic 3.7 新版缓存索引布局（`chunkId` 不再是 UUID、音质变体位于记录外层 `size`、曲目元数据为独立 track 记录）
+- 兼容 SodaMusic 3.7 新版缓存索引布局（`chunkId` 不再是 UUID、音质变体位于记录外层 `size`、曲目元数据为独立 track 记录），并从独立 KRC 缓存记录恢复歌词
 
 ## 仓库内容
 

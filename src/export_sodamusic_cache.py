@@ -11,6 +11,7 @@ success for encrypted cache files that local media tools cannot decode.
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import json
 import mmap
@@ -438,11 +439,103 @@ def parse_track_records(entries_db: Path) -> dict[str, dict[str, Any]]:
     return tracks
 
 
+def looks_like_krc(content: str) -> bool:
+    """Cached lyric payloads are KRC text: timestamped lines starting with '['."""
+    return content.startswith("[") and "<" in content and content.count("\n") > 5
+
+
+def last_lrc_timestamp(lrc: str) -> float:
+    last = 0.0
+    for line in lrc.splitlines():
+        match = re.match(r"\[(\d+):(\d+(?:\.\d+)?)\]", line)
+        if match:
+            last = int(match.group(1)) * 60 + float(match.group(2))
+    return last
+
+
+def parse_lyrics_index(entries_db: Path) -> dict[str, str]:
+    """Local compat patch: SodaMusic 3.7 stores lyrics as separate KRC payloads.
+
+    The media record only keeps a lyric ID, so recover the real KRC text by
+    assigning each cached lyric blob to the preceding track record and
+    sanity-checking it against the track duration.
+    """
+    lyrics: dict[str, str] = {}
+    if entries_db.stat().st_size == 0:
+        return lyrics
+
+    with entries_db.open("rb") as fh:
+        with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            tracks: list[tuple[int, str, int]] = []
+            for match in re.finditer(re.escape(b"\xd4\x72\x49"), data):
+                try:
+                    obj = MsgpackrReader(data[match.start():]).unpack()
+                except (EOFError, ValueError, struct.error, IndexError):
+                    continue
+                track = obj.get("track") if isinstance(obj, dict) else None
+                if not isinstance(track, dict) or not track.get("id"):
+                    continue
+                duration = track.get("duration")
+                tracks.append(
+                    (
+                        match.start(),
+                        str(track["id"]),
+                        duration if isinstance(duration, int) else 0,
+                    )
+                )
+            if not tracks:
+                return lyrics
+            track_offsets = [item[0] for item in tracks]
+
+            def blob(offset: int, length: int) -> str:
+                raw = data[offset : offset + length]
+                return raw.decode("utf-8", "replace")
+
+            for match in re.finditer(rb"[\xd9\xda\xdb]", data):
+                offset = match.start()
+                code = data[offset]
+                if code == 0xD9:
+                    if offset + 2 > len(data):
+                        continue
+                    length = data[offset + 1]
+                    start = offset + 2
+                elif code == 0xDA:
+                    if offset + 3 > len(data):
+                        continue
+                    length = struct.unpack(">H", data[offset + 1 : offset + 3])[0]
+                    start = offset + 3
+                else:
+                    if offset + 5 > len(data):
+                        continue
+                    length = struct.unpack(">I", data[offset + 1 : offset + 5])[0]
+                    start = offset + 5
+                if not (300 < length < 30000) or start + length > len(data):
+                    continue
+                content = blob(start, length)
+                if not looks_like_krc(content):
+                    continue
+                index = bisect.bisect_right(track_offsets, offset) - 1
+                if index < 0:
+                    continue
+                _track_offset, track_id, duration_ms = tracks[index]
+                lrc = normalize_lyrics(content, "krc")
+                if not lrc:
+                    continue
+                if duration_ms:
+                    end = last_lrc_timestamp(lrc)
+                    if end <= 0 or end > duration_ms / 1000 + 5:
+                        continue
+                if track_id not in lyrics or len(lrc) > len(lyrics[track_id]):
+                    lyrics[track_id] = lrc
+    return lyrics
+
+
 def parse_entries(entries_db: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     if entries_db.stat().st_size == 0:
         return records
     tracks = parse_track_records(entries_db)
+    lyrics_by_track = parse_lyrics_index(entries_db)
     with entries_db.open("rb") as fh:
         with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for match in re.finditer(re.escape(RECORD_MARKER), data):
@@ -454,6 +547,8 @@ def parse_entries(entries_db: Path) -> list[dict[str, Any]]:
                         track_id = str(info.get("trackId") or "") if isinstance(info, dict) else ""
                         if track_id and track_id in tracks:
                             obj["_track"] = tracks[track_id]
+                        if track_id and track_id in lyrics_by_track:
+                            obj["_lyrics"] = lyrics_by_track[track_id]
                         records.append(obj)
                 except (EOFError, ValueError, struct.error):
                     continue
@@ -1389,11 +1484,21 @@ def lyrics_from_value(value: Any) -> str:
     return ""
 
 
+LYRIC_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,}$")
+
+
 def extract_lyrics(record: dict[str, Any]) -> str:
+    local = record.get("_lyrics")
+    if isinstance(local, str) and local.strip():
+        return local
     info = record.get("info") or {}
     detail = info.get("mediaDetail") or {}
     response = first_dict(detail.get("response"))
     for value in (detail.get("lyrics"), response.get("lyric")):
+        # SodaMusic 3.7 stores only a lyric ID here; the KRC text lives in a
+        # separate cache record and is attached as `_lyrics` above.
+        if isinstance(value, str) and LYRIC_ID_RE.fullmatch(value.strip()):
+            continue
         lyrics = lyrics_from_value(value)
         if lyrics:
             return lyrics
