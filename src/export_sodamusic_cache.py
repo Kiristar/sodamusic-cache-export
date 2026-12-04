@@ -1505,18 +1505,35 @@ def extract_lyrics(record: dict[str, Any]) -> str:
     return ""
 
 
+LRC_TIMESTAMP_RE = re.compile(r"^(?:\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\])+")
+
+
+def plain_lyrics(text: str) -> str:
+    """Strip LRC timestamps for players that only render static text (e.g. Apple Music)."""
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = LRC_TIMESTAMP_RE.sub("", raw).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def audio_metadata_from_record(
     record: dict[str, Any],
     *,
     title: str,
     artists: str,
     album: str,
+    lyrics_format: str = "timed",
 ) -> AudioMetadata:
+    lyrics = extract_lyrics(record)
+    if lyrics_format == "plain":
+        lyrics = plain_lyrics(lyrics)
     return AudioMetadata(
         title=title,
         artists=artists,
         album=album,
-        lyrics=extract_lyrics(record),
+        lyrics=lyrics,
         cover_urls=extract_cover_urls(record),
     )
 
@@ -2234,6 +2251,7 @@ def _finalize_output(
     title: str,
     artists: str,
     album: str,
+    lyrics_format: str = "timed",
 ) -> None:
     if state.copied and not dry_run and output_format != "original":
         state.output_probe = probe_audio_output(state.destination)
@@ -2255,6 +2273,7 @@ def _finalize_output(
                     title=title,
                     artists=artists,
                     album=album,
+                    lyrics_format=lyrics_format,
                 ),
             )
 
@@ -2276,6 +2295,7 @@ def build_export_record(
     allow_size_mismatch: bool,
     reserved_outputs: set[Path],
     require_output_match: bool = False,
+    lyrics_format: str = "timed",
 ) -> ExportRecord:
     info = record.get("info") or {}
     track = find_track(record) or {}
@@ -2407,6 +2427,7 @@ def build_export_record(
         title=title,
         artists=artists,
         album=album,
+        lyrics_format=lyrics_format,
     )
 
     return ExportRecord(
@@ -2567,6 +2588,7 @@ def export_records(
     allow_size_mismatch: bool,
     require_output_match: bool,
     progress: bool,
+    lyrics_format: str = "timed",
 ) -> list[ExportRecord]:
     reserved_outputs: set[Path] = set()
     rows: list[ExportRecord] = []
@@ -2588,6 +2610,7 @@ def export_records(
             allow_size_mismatch=allow_size_mismatch,
             reserved_outputs=reserved_outputs,
             require_output_match=require_output_match,
+            lyrics_format=lyrics_format,
         )
         rows.append(row)
         if progress:
@@ -2655,6 +2678,15 @@ def main() -> int:
         "--verify-audio",
         action="store_true",
         help="Run a decoder check for each exported playable file. Slower but stricter.",
+    )
+    parser.add_argument(
+        "--lyrics-format",
+        choices=("timed", "plain"),
+        default="timed",
+        help=(
+            "timed keeps LRC timestamps; plain strips them for players that only "
+            "render static lyrics, such as Apple Music."
+        ),
     )
     parser.add_argument(
         "--require-output-match",
@@ -2742,6 +2774,7 @@ def main() -> int:
         allow_size_mismatch=args.allow_size_mismatch,
         require_output_match=args.require_output_match,
         progress=args.progress,
+        lyrics_format=args.lyrics_format,
     )
     write_manifests(output_dir, rows, args.dry_run)
 

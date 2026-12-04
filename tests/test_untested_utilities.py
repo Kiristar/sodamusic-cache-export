@@ -179,6 +179,22 @@ class MetadataExtractionTests(unittest.TestCase):
         record["info"]["mediaDetail"]["lyrics"] = "v02ad6g10000dbglfonog65ukunu2ko0"
         self.assertEqual("", exporter.extract_lyrics(record))
 
+    def test_plain_lyrics_strips_timestamps(self) -> None:
+        self.assertEqual(
+            "Hello\nWorld",
+            exporter.plain_lyrics("[00:01.00]Hello\n[00:02.50]World"),
+        )
+
+    def test_audio_metadata_plain_lyrics(self) -> None:
+        metadata = exporter.audio_metadata_from_record(
+            _record(),
+            title="Title",
+            artists="Artist",
+            album="Album",
+            lyrics_format="plain",
+        )
+        self.assertEqual("Hello\nWorld", metadata.lyrics)
+
     def test_cover_urls_from_value_string(self) -> None:
         urls = exporter.cover_urls_from_value("https://example.com/cover.jpg")
         self.assertEqual(("https://example.com/cover.jpg",), urls)

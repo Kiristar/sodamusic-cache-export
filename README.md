@@ -123,6 +123,13 @@ scripts/stop.command   # macOS 双击或执行
 scripts/stop.sh        # POSIX shell
 ```
 
+Apple Music / 只显示静态歌词的播放器，请用 `--lyrics-format plain` 去掉时间码
+（Apple Music 不读取 LRC 时间轴，带时间码会原样显示）：
+
+```bash
+python3 src/export_sodamusic_cache.py --format playable --lyrics-format plain
+```
+
 自定义 Web UI 的默认导出目录：
 
 ```bash
