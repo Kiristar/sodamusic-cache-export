@@ -173,6 +173,7 @@ def start_server(host: str, port: int, log_file: Path) -> subprocess.Popen[bytes
     return subprocess.Popen(
         command,
         cwd=SRC_ROOT,
+        stdin=subprocess.DEVNULL,
         stdout=log_handle,
         stderr=subprocess.STDOUT,
         env=env,

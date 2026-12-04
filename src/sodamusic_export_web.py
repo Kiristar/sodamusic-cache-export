@@ -841,6 +841,7 @@ def run_job(job: ExportJob) -> None:
         process = subprocess.Popen(
             job.command,
             cwd=ROOT,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
