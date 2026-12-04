@@ -19,6 +19,7 @@ SodaMusic Cache Export 解析 SodaMusic 在 macOS 上留下的 `LunaCacheV2` 本
 - 自动写入标题、艺术家、专辑、封面和歌词
 - 提供本地 Web UI、分析脚本、监听等待和批量导出流程
 - 生成 `manifest.json` 与 `manifest.csv` 便于审计与追踪
+- 兼容 SodaMusic 3.7 新版缓存索引布局（`chunkId` 不再是 UUID、音质变体位于记录外层 `size`、曲目元数据为独立 track 记录）
 
 ## 仓库内容
 
@@ -46,6 +47,15 @@ python3 src/start_sodamusic_export.py
 ```text
 http://127.0.0.1:8765
 ```
+
+用完要停止服务时，双击 `scripts/stop.command`，或执行：
+
+```bash
+scripts/stop.sh
+```
+
+关闭浏览器标签页或终端窗口不会停止后台服务。自定义端口时，停止脚本也要带同样的端口：
+`SODAMUSIC_EXPORT_PORT=8876 scripts/stop.sh`。
 
 ## 截图操作指引
 
@@ -99,6 +109,25 @@ macOS 可选：
 - `swiftc`
 
 ## 常用命令
+
+环境自检（Python 依赖、外部工具、前端构建、缓存状态）：
+
+```bash
+scripts/doctor.sh
+```
+
+停止本地服务（默认端口 8765）：
+
+```bash
+scripts/stop.command   # macOS 双击或执行
+scripts/stop.sh        # POSIX shell
+```
+
+自定义 Web UI 的默认导出目录：
+
+```bash
+SODAMUSIC_EXPORT_OUTPUT_DIR="$HOME/Music/SodaMusic Export" python3 src/start_sodamusic_export.py
+```
 
 分析缓存但不导出：
 
